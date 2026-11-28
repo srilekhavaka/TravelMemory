@@ -96,3 +96,10 @@ docker run -p 3001:3001 -e MONGO_URI=... -e CORS_ORIGIN=http://localhost -v tm-u
 docker build -t travelmemory-fe --build-arg REACT_APP_BACKEND_URL=http://localhost:3001 ./frontend
 docker run -p 80:80 travelmemory-fe
 ```
+
+## CI Build Benchmark
+
+| Run | Build stage time | Agent CPU / RAM during the build |
+| --- | --- | --- |
+| Sequential | 3 min 9 sec | 2 vCPU / 4 GiB RAM |
+| Parallel | 1 min 54 sec | 2 vCPU / 4 GiB RAM |
