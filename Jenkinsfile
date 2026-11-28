@@ -27,5 +27,41 @@ pipeline {
         sh 'echo "Building $IMAGE_TAG on $(hostname)"'
       }
     }
+
+    stage('Quality gates') {
+      failFast true
+      parallel {
+        stage('backend') {
+          steps {
+            dir('backend') {
+              sh 'npm ci'
+              sh 'node --check index.js'                         // syntax check
+              sh 'npm audit --omit=dev --audit-level=high'       // runtime dependencies
+            }
+          }
+        }
+        stage('frontend') {
+          steps {
+            dir('frontend') {
+              sh 'npm ci'
+              sh 'CI=true npm test -- --watchAll=false'          // runs src/format.test.js
+              catchError(buildResult: 'UNSTABLE', stageResult: 'UNSTABLE') {
+                sh 'npm audit --omit=dev --audit-level=critical'
+              }
+            }
+          }
+        }
+        stage('Dockerfile lint') {
+          steps {
+            sh 'hadolint --failure-threshold error backend/Dockerfile frontend/Dockerfile'
+          }
+        }
+        stage('Secret scan') {
+          steps {
+            sh 'docker run --rm -v "$PWD:/repo" zricethezav/gitleaks:latest detect --source /repo --no-banner'
+          }
+        }
+      }
+    }
   }
 }
