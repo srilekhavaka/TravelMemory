@@ -63,5 +63,12 @@ pipeline {
         }
       }
     }
+
+    stage('Build (sequential)') {
+      steps {
+        sh 'docker build -t $REGISTRY/$BACKEND_REPO:$IMAGE_TAG backend'
+        sh 'docker build -t $REGISTRY/$FRONTEND_REPO:$IMAGE_TAG frontend'
+      }
+    }
   }
 }
