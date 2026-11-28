@@ -11,7 +11,7 @@ pipeline {
   environment {
     AWS_REGION    = 'ap-south-1'
     ACCOUNT_ID    = '550959117043'
-    REGISTRY      = "$550959117043.dkr.ecr.${AWS_REGION}.amazonaws.com"
+    REGISTRY      = "${ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com"
     BACKEND_REPO  = 'travelmemory-backend'
     FRONTEND_REPO = 'travelmemory-frontend'
   }
