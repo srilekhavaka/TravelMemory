@@ -88,5 +88,45 @@ pipeline {
         }
       }
     }
+
+    stage('Scan images') {
+      parallel {
+        stage('scan backend') {
+          steps {
+            sh '''
+              trivy image --cache-dir $HOME/.trivy-cache --ignore-unfixed \
+                --severity CRITICAL --exit-code 1 $REGISTRY/$BACKEND_REPO:$IMAGE_TAG
+            '''
+            catchError(buildResult: 'UNSTABLE', stageResult: 'UNSTABLE') {
+              sh '''
+                trivy image --cache-dir $HOME/.trivy-cache --ignore-unfixed \
+                  --severity HIGH --exit-code 1 --format table -o trivy-backend.txt \
+                  $REGISTRY/$BACKEND_REPO:$IMAGE_TAG
+              '''
+            }
+          }
+        }
+        stage('scan frontend') {
+          steps {
+            sh '''
+              trivy image --cache-dir $HOME/.trivy-cache --ignore-unfixed \
+                --severity CRITICAL --exit-code 1 $REGISTRY/$FRONTEND_REPO:$IMAGE_TAG
+            '''
+            catchError(buildResult: 'UNSTABLE', stageResult: 'UNSTABLE') {
+              sh '''
+                trivy image --cache-dir $HOME/.trivy-cache --ignore-unfixed \
+                  --severity HIGH --exit-code 1 --format table -o trivy-frontend.txt \
+                  $REGISTRY/$FRONTEND_REPO:$IMAGE_TAG
+              '''
+            }
+          }
+        }
+      }
+      post {
+        always {
+          archiveArtifacts artifacts: 'trivy-*.txt', allowEmptyArchive: true
+        }
+      }
+    }
   }
 }
