@@ -64,10 +64,28 @@ pipeline {
       }
     }
 
-    stage('Build (sequential)') {
-      steps {
-        sh 'docker build -t $REGISTRY/$BACKEND_REPO:$IMAGE_TAG backend'
-        sh 'docker build -t $REGISTRY/$FRONTEND_REPO:$IMAGE_TAG frontend'
+    stage('Build images') {
+      failFast true
+      parallel {
+        stage('backend image') {
+          steps {
+            sh '''
+              docker build --pull \
+                --label org.opencontainers.image.revision=$GIT_SHA \
+                -t $REGISTRY/$BACKEND_REPO:$IMAGE_TAG backend
+            '''
+          }
+        }
+        stage('frontend image') {
+          steps {
+            sh '''
+              docker build --pull \
+                --build-arg REACT_APP_BACKEND_URL=/ \
+                --label org.opencontainers.image.revision=$GIT_SHA \
+                -t $REGISTRY/$FRONTEND_REPO:$IMAGE_TAG frontend
+            '''
+          }
+        }
       }
     }
   }
