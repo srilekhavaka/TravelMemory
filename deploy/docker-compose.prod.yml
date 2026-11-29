@@ -1,0 +1,36 @@
+x-common: &common
+  restart: unless-stopped
+  logging: { driver: json-file, options: { max-size: "10m", max-file: "3" } }
+
+services:
+  mongo:
+    <<: *common
+    image: mongo:7
+    volumes: [mongo-data:/data/db]
+
+  backend:
+    <<: *common
+    image: ${REGISTRY}/travelmemory-backend:${IMAGE_TAG}
+    environment:
+      PORT: 3001
+      NODE_ENV: production
+      MONGO_URI: mongodb://mongo:27017/travelmemory
+      CORS_ORIGIN: ${CORS_ORIGIN}
+      TRUST_PROXY: 1
+    volumes: [uploads:/app/uploads]       # uploaded images survive redeploys
+    depends_on: [mongo]
+
+  frontend:
+    <<: *common
+    image: ${REGISTRY}/travelmemory-frontend:${IMAGE_TAG}
+
+  gateway:
+    <<: *common
+    image: nginx:1.27-alpine
+    volumes: ["./gateway.conf:/etc/nginx/conf.d/default.conf:ro"]
+    ports: ["80:80"]
+    depends_on: [frontend, backend]
+
+volumes:
+  mongo-data:
+  uploads:
