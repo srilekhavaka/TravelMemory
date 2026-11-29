@@ -128,5 +128,23 @@ pipeline {
         }
       }
     }
+
+    stage('Push to ECR') {
+      steps {
+        withCredentials([aws(credentialsId: 'aws-srilekha',
+                             accessKeyVariable: 'AWS_ACCESS_KEY_ID',
+                             secretKeyVariable: 'AWS_SECRET_ACCESS_KEY')]) {
+          sh 'aws ecr get-login-password --region $AWS_REGION | docker login --username AWS --password-stdin $REGISTRY'
+          script {
+            parallel(
+              backend:  { sh 'docker push $REGISTRY/$BACKEND_REPO:$IMAGE_TAG' },
+              frontend: { sh 'docker push $REGISTRY/$FRONTEND_REPO:$IMAGE_TAG' }
+            )
+          }
+        }
+        sh 'echo "$IMAGE_TAG" > image-tag.txt'
+        archiveArtifacts artifacts: 'image-tag.txt'
+      }
+    }
   }
 }
