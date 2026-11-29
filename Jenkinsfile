@@ -114,7 +114,7 @@ pipeline {
         withCredentials([aws(credentialsId: 'aws-srilekha',
                              accessKeyVariable: 'AWS_ACCESS_KEY_ID',
                              secretKeyVariable: 'AWS_SECRET_ACCESS_KEY')]) {
-          sh './deploy/ecs-deploy.sh tm-back  travelmemory-backend  backend  travelmemory-backend'
+          sh './deploy/ecs-deploy.sh tm-backend  travelmemory-backend  backend  travelmemory-backend'
           sh './deploy/ecs-deploy.sh tm-frontend travelmemory-frontend frontend travelmemory-frontend'
         }
       }
