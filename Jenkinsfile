@@ -22,6 +22,7 @@ pipeline {
     BACKEND_REPO  = 'travelmemory-backend'
     FRONTEND_REPO = 'travelmemory-frontend'
     APP_IP        = '65.1.101.173'
+    ALB_DNS       = 'travelmemory-alb-486761435.ap-south-1.elb.amazonaws.com'
     IMAGE_TAG     = "${params.IMAGE_TAG}"
   }
 
@@ -38,7 +39,6 @@ pipeline {
         withCredentials([aws(credentialsId: 'aws-srilekha',
                              accessKeyVariable: 'AWS_ACCESS_KEY_ID',
                              secretKeyVariable: 'AWS_SECRET_ACCESS_KEY')]) {
-          // fail early if CI never pushed this tag
           sh 'aws ecr describe-images --repository-name $BACKEND_REPO --image-ids imageTag=$IMAGE_TAG > /dev/null'
           sh 'aws ecr describe-images --repository-name $FRONTEND_REPO --image-ids imageTag=$IMAGE_TAG > /dev/null'
         }
@@ -96,6 +96,35 @@ pipeline {
             "placesVisited": "Delhi, Jaipur, Mumbai", "totalCost": 80000, "tripType": "leisure",
             "shortDescription": "A rich mix of culture and food.", "featured": true }'
         '''
+      }
+    }
+
+    stage('Approve production') {
+      when { expression { params.DEPLOY_TARGET in ['ecs', 'both'] } }
+      steps {
+        timeout(time: 15, unit: 'MINUTES') {
+          input message: "Deploy ${params.IMAGE_TAG} to ECS production?", ok: 'Deploy'
+        }
+      }
+    }
+
+    stage('Deploy to ECS') {
+      when { expression { params.DEPLOY_TARGET in ['ecs', 'both'] } }
+      steps {
+        withCredentials([aws(credentialsId: 'aws-srilekha',
+                             accessKeyVariable: 'AWS_ACCESS_KEY_ID',
+                             secretKeyVariable: 'AWS_SECRET_ACCESS_KEY')]) {
+          sh './deploy/ecs-deploy.sh tm-backend  travelmemory-backend  backend  travelmemory-backend'
+          sh './deploy/ecs-deploy.sh tm-frontend travelmemory-frontend frontend travelmemory-frontend'
+        }
+      }
+    }
+
+    stage('Smoke test ECS') {
+      when { allOf { expression { params.RUN_SMOKE }; expression { params.DEPLOY_TARGET in ['ecs', 'both'] } } }
+      steps {
+        sh 'curl -fsS http://$ALB_DNS/trip > /dev/null && echo "API via ALB OK"'
+        sh 'curl -fsS http://$ALB_DNS/ | grep -q "<div id=\\"root\\">" && echo "Frontend OK"'
       }
     }
   }
