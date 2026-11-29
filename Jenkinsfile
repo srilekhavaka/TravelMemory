@@ -147,4 +147,13 @@ pipeline {
       }
     }
   }
+
+  post {
+    success {
+      build job: 'learners-srilekha/travelmemory-cd-srilekha', wait: false, parameters: [
+        string(name: 'IMAGE_TAG', value: env.IMAGE_TAG),
+        string(name: 'DEPLOY_TARGET', value: 'ec2')
+      ]
+    }
+  }
 }
