@@ -128,4 +128,34 @@ pipeline {
       }
     }
   }
+
+  post {
+    success  { echo "Released ${params.IMAGE_TAG} to ${params.DEPLOY_TARGET}" }
+    unstable { echo 'Deployed, but a check reported warnings - read the log' }
+    aborted  { echo 'Approval rejected or timed out - nothing was deployed to ECS' }
+    failure {
+      script {
+        if (params.DEPLOY_TARGET in ['ecs', 'both']) {
+          withCredentials([aws(credentialsId: 'aws-srilekha',
+                               accessKeyVariable: 'AWS_ACCESS_KEY_ID',
+                               secretKeyVariable: 'AWS_SECRET_ACCESS_KEY')]) {
+            sh '''
+              for f in prev-*.txt; do
+                [ -f "$f" ] || continue
+                svc=${f#prev-}; svc=${svc%.txt}
+                aws ecs update-service --cluster travelmemory-cluster --service "$svc" \
+                  --task-definition "$(cat "$f")" > /dev/null
+                echo "Rolled back $svc"
+              done
+            '''
+          }
+        }
+      }
+    }
+    cleanup {
+      sh 'rm -f .env'
+      sh 'docker logout $REGISTRY || true'
+      cleanWs(deleteDirs: true, notFailBuild: true)
+    }
+  }
 }
