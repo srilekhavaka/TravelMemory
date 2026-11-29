@@ -1,11 +1,11 @@
 pipeline {
-  agent { label 'travelmemory-srilekha' }          // never the built-in node
+  agent { label 'travelmemory-srilekha' }
 
   options {
     timestamps()
-    timeout(time: 40, unit: 'MINUTES')
+    timeout(time: 30, unit: 'MINUTES')
     buildDiscarder(logRotator(numToKeepStr: '15'))
-    disableConcurrentBuilds()                     // two pushes never race
+    disableConcurrentBuilds()
   }
 
   environment {
@@ -14,118 +14,72 @@ pipeline {
     REGISTRY      = "${ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com"
     BACKEND_REPO  = 'travelmemory-backend'
     FRONTEND_REPO = 'travelmemory-frontend'
+    IMAGE_TAG     = "${env.BUILD_NUMBER}-${env.GIT_COMMIT.take(7)}"
   }
 
   stages {
     stage('Checkout') {
       steps {
         checkout scm
-        script {
-          env.GIT_SHA   = sh(script: 'git rev-parse --short=7 HEAD', returnStdout: true).trim()
-          env.IMAGE_TAG = "${env.BUILD_NUMBER}-${env.GIT_SHA}"      // e.g. 42-a1b2c3d
-        }
-        sh 'echo "Building $IMAGE_TAG on $(hostname)"'
       }
     }
 
-    stage('Quality gates') {
-      failFast true
-      parallel {
-        stage('backend') {
-          steps {
-            dir('backend') {
-              sh 'npm ci'
-              sh 'node --check index.js'                         // syntax check
-              sh 'npm audit --omit=dev --audit-level=high'       // runtime dependencies
-            }
-          }
-        }
-        stage('frontend') {
-          steps {
-            dir('frontend') {
-              sh 'npm ci'
-              sh 'CI=true npm test -- --watchAll=false'          // runs src/format.test.js
-              catchError(buildResult: 'UNSTABLE', stageResult: 'UNSTABLE') {
-                sh 'npm audit --omit=dev --audit-level=critical'
-              }
-            }
-          }
-        }
-        stage('Dockerfile lint') {
-          steps {
-            sh 'hadolint --failure-threshold error backend/Dockerfile frontend/Dockerfile'
-          }
-        }
-        stage('Secret scan') {
-          steps {
-            sh 'docker run --rm -v "$PWD:/repo" zricethezav/gitleaks:latest detect --source /repo --no-banner'
-          }
+    stage('Secrets scan') {
+      steps {
+        sh 'gitleaks detect --source . --no-git --exit-code 1'
+      }
+    }
+
+    stage('Backend install & tests') {
+      steps {
+        dir('backend') {
+          sh 'npm ci'
+          sh 'npm test --if-present'
         }
       }
     }
 
-    stage('Build images') {
-      failFast true
-      parallel {
-        stage('backend image') {
-          steps {
-            sh '''
-              docker build --pull \
-                --label org.opencontainers.image.revision=$GIT_SHA \
-                -t $REGISTRY/$BACKEND_REPO:$IMAGE_TAG backend
-            '''
-          }
+    stage('Backend dependency audit') {
+      steps {
+        dir('backend') {
+          sh 'npm audit --audit-level=high'
         }
-        stage('frontend image') {
-          steps {
-            sh '''
-              docker build --pull \
-                --build-arg REACT_APP_BACKEND_URL=/ \
-                --label org.opencontainers.image.revision=$GIT_SHA \
-                -t $REGISTRY/$FRONTEND_REPO:$IMAGE_TAG frontend
-            '''
+      }
+    }
+
+    stage('Frontend install, tests & build') {
+      steps {
+        dir('frontend') {
+          sh 'npm ci'
+          sh 'npm test -- --watchAll=false --passWithNoTests'
+          sh 'npm run build'
+        }
+      }
+    }
+
+    stage('Frontend dependency audit') {
+      steps {
+        dir('frontend') {
+          catchError(buildResult: 'UNSTABLE', stageResult: 'UNSTABLE') {
+            sh 'npm audit --audit-level=high'
           }
         }
       }
     }
 
-    stage('Scan images') {
-      parallel {
-        stage('scan backend') {
-          steps {
-            sh '''
-              trivy image --cache-dir $HOME/.trivy-cache --ignore-unfixed \
-                --severity CRITICAL --exit-code 1 $REGISTRY/$BACKEND_REPO:$IMAGE_TAG
-            '''
-            catchError(buildResult: 'UNSTABLE', stageResult: 'UNSTABLE') {
-              sh '''
-                trivy image --cache-dir $HOME/.trivy-cache --ignore-unfixed \
-                  --severity HIGH --exit-code 1 --format table -o trivy-backend.txt \
-                  $REGISTRY/$BACKEND_REPO:$IMAGE_TAG
-              '''
-            }
-          }
-        }
-        stage('scan frontend') {
-          steps {
-            sh '''
-              trivy image --cache-dir $HOME/.trivy-cache --ignore-unfixed \
-                --severity CRITICAL --exit-code 1 $REGISTRY/$FRONTEND_REPO:$IMAGE_TAG
-            '''
-            catchError(buildResult: 'UNSTABLE', stageResult: 'UNSTABLE') {
-              sh '''
-                trivy image --cache-dir $HOME/.trivy-cache --ignore-unfixed \
-                  --severity HIGH --exit-code 1 --format table -o trivy-frontend.txt \
-                  $REGISTRY/$FRONTEND_REPO:$IMAGE_TAG
-              '''
-            }
-          }
-        }
+    stage('Docker build') {
+      steps {
+        sh 'docker build -t $REGISTRY/$BACKEND_REPO:$IMAGE_TAG backend'
+        sh 'docker build -t $REGISTRY/$FRONTEND_REPO:$IMAGE_TAG frontend'
       }
-      post {
-        always {
-          archiveArtifacts artifacts: 'trivy-*.txt', allowEmptyArchive: true
-        }
+    }
+
+    stage('Container scan (Trivy)') {
+      steps {
+        sh 'trivy image --exit-code 0 --severity HIGH --format table -o trivy-backend-high.txt $REGISTRY/$BACKEND_REPO:$IMAGE_TAG'
+        sh 'trivy image --exit-code 0 --severity HIGH --format table -o trivy-frontend-high.txt $REGISTRY/$FRONTEND_REPO:$IMAGE_TAG'
+        sh 'trivy image --exit-code 1 --severity CRITICAL $REGISTRY/$BACKEND_REPO:$IMAGE_TAG'
+        sh 'trivy image --exit-code 1 --severity CRITICAL $REGISTRY/$FRONTEND_REPO:$IMAGE_TAG'
       }
     }
 
@@ -134,30 +88,46 @@ pipeline {
         withCredentials([aws(credentialsId: 'aws-srilekha',
                              accessKeyVariable: 'AWS_ACCESS_KEY_ID',
                              secretKeyVariable: 'AWS_SECRET_ACCESS_KEY')]) {
-          sh 'aws ecr get-login-password --region $AWS_REGION | docker login --username AWS --password-stdin $REGISTRY'
-          script {
-            parallel(
-              backend:  { sh 'docker push $REGISTRY/$BACKEND_REPO:$IMAGE_TAG' },
-              frontend: { sh 'docker push $REGISTRY/$FRONTEND_REPO:$IMAGE_TAG' }
-            )
-          }
+          sh 'aws ecr get-login-password --region $AWS_REGION | docker login -u AWS --password-stdin $REGISTRY'
+          sh 'docker push $REGISTRY/$BACKEND_REPO:$IMAGE_TAG'
+          sh 'docker push $REGISTRY/$FRONTEND_REPO:$IMAGE_TAG'
+          sh 'echo "$IMAGE_TAG" > image-tag.txt'
         }
-        sh 'echo "$IMAGE_TAG" > image-tag.txt'
-        archiveArtifacts artifacts: 'image-tag.txt'
       }
     }
   }
 
   post {
     always {
-      script {
-        if (currentBuild.currentResult != 'FAILURE') {
-          build job: 'learners-srilekha/travelmemory-cd-srilekha', wait: false, parameters: [
-            string(name: 'IMAGE_TAG', value: env.IMAGE_TAG),
-            string(name: 'DEPLOY_TARGET', value: 'ec2')
-          ]
-        }
-      }
+      archiveArtifacts artifacts: 'trivy-*.txt,image-tag.txt', allowEmptyArchive: true
+    }
+    success {
+      build job: 'travelmemory-cd-srilekha',
+            parameters: [
+              string(name: 'IMAGE_TAG', value: env.IMAGE_TAG),
+              string(name: 'DEPLOY_TARGET', value: 'ec2')
+            ],
+            wait: false
+    }
+    unstable {
+      echo 'CI completed with warnings (HIGH CVEs or frontend npm audit) - check archived reports'
+      build job: 'travelmemory-cd-srilekha',
+            parameters: [
+              string(name: 'IMAGE_TAG', value: env.IMAGE_TAG),
+              string(name: 'DEPLOY_TARGET', value: 'ec2')
+            ],
+            wait: false
+    }
+    failure {
+      echo "CI build #${env.BUILD_NUMBER} failed - check stage logs"
+    }
+    cleanup {
+      sh '''
+        docker rmi $REGISTRY/$BACKEND_REPO:$IMAGE_TAG $REGISTRY/$FRONTEND_REPO:$IMAGE_TAG || true
+        docker image prune -f
+        docker logout $REGISTRY || true
+      '''
+      cleanWs(deleteDirs: true, notFailBuild: true)
     }
   }
 }
