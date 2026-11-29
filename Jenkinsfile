@@ -9,8 +9,10 @@ pipeline {
   }
 
   parameters {
-    string(name: 'IMAGE_TAG', defaultValue: '', description: 'Tag pushed by CI (e.g. 13-89dab74)')
-    booleanParam(name: 'SEED_DATA', defaultValue: false, description: 'Seed initial sample trip on first deploy')
+    string(name: 'IMAGE_TAG', defaultValue: '', description: 'Tag pushed by CI, e.g. 42-a1b2c3d')
+    choice(name: 'DEPLOY_TARGET', choices: ['ec2', 'ecs', 'both'], description: 'Where to deploy')
+    booleanParam(name: 'SEED_DATA', defaultValue: false, description: 'Add a sample trip (first EC2 deploy)')
+    booleanParam(name: 'RUN_SMOKE', defaultValue: true, description: 'Run smoke tests after deploy')
   }
 
   environment {
@@ -20,6 +22,7 @@ pipeline {
     BACKEND_REPO  = 'travelmemory-backend'
     FRONTEND_REPO = 'travelmemory-frontend'
     APP_IP        = '65.1.101.173'
+    IMAGE_TAG     = "${params.IMAGE_TAG}"
   }
 
   stages {
@@ -29,7 +32,21 @@ pipeline {
       }
     }
 
+    stage('Validate') {
+      steps {
+        script { if (!params.IMAGE_TAG?.trim()) { error 'IMAGE_TAG is required' } }
+        withCredentials([aws(credentialsId: 'aws-srilekha',
+                             accessKeyVariable: 'AWS_ACCESS_KEY_ID',
+                             secretKeyVariable: 'AWS_SECRET_ACCESS_KEY')]) {
+          // fail early if CI never pushed this tag
+          sh 'aws ecr describe-images --repository-name $BACKEND_REPO --image-ids imageTag=$IMAGE_TAG > /dev/null'
+          sh 'aws ecr describe-images --repository-name $FRONTEND_REPO --image-ids imageTag=$IMAGE_TAG > /dev/null'
+        }
+      }
+    }
+
     stage('SSH check') {
+      when { expression { params.DEPLOY_TARGET in ['ec2', 'both'] } }
       steps {
         sshagent(credentials: ['app-pem-srilekha']) {
           sh 'ssh -o StrictHostKeyChecking=yes ubuntu@$APP_IP "hostname && docker ps"'
@@ -38,9 +55,9 @@ pipeline {
     }
 
     stage('Deploy to EC2') {
+      when { expression { params.DEPLOY_TARGET in ['ec2', 'both'] } }
       steps {
         sh '''
-          test -n "$IMAGE_TAG" || { echo "IMAGE_TAG parameter is required"; exit 1; }
           umask 077
           printf 'REGISTRY=%s\nIMAGE_TAG=%s\nCORS_ORIGIN=http://%s\n' "$REGISTRY" "$IMAGE_TAG" "$APP_IP" > .env
         '''
@@ -57,7 +74,8 @@ pipeline {
       }
     }
 
-    stage('Smoke test') {
+    stage('Smoke test EC2') {
+      when { allOf { expression { params.RUN_SMOKE }; expression { params.DEPLOY_TARGET in ['ec2', 'both'] } } }
       steps {
         sh '''
           for i in $(seq 1 12); do
@@ -70,9 +88,7 @@ pipeline {
     }
 
     stage('Seed sample data') {
-      when {
-        expression { return params.SEED_DATA }
-      }
+      when { allOf { expression { params.SEED_DATA }; expression { params.DEPLOY_TARGET != 'ecs' } } }
       steps {
         sh '''
           curl -fsS -X POST http://$APP_IP/trip -H 'Content-Type: application/json' -d '{
